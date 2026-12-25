@@ -27,6 +27,7 @@ final readonly class ReportSender
         private RequestFactory $requestFactory,
         private Registry $registry,
         private LoggerInterface $logger,
+        private HubConnection $connection,
     ) {}
 
     /**
@@ -36,14 +37,32 @@ final readonly class ReportSender
      */
     public function send(bool $onlyOnChange = false, int $timeout = self::TIMEOUT): bool
     {
-        $config = $this->configuration();
-        if ($config === null) {
+        return $this->attempt($onlyOnChange, $timeout) === null;
+    }
+
+    /**
+     * Like send(), but says what went wrong.
+     *
+     * @param array{0: string, 1: string}|null $connection Hub URL and token to use instead of the configured ones
+     * @return string|null null when the hub accepted the report, or when there was nothing to send
+     */
+    public function attempt(bool $onlyOnChange = false, int $timeout = self::TIMEOUT, ?array $connection = null): ?string
+    {
+        $connection ??= $this->connection->resolve();
+        if ($connection === null) {
             $this->logger->warning('TypoVigil agent: hubUrl or token not configured, skipping report');
 
-            return false;
+            return 'Not connected to a hub yet. Run "typovigil-agent:connect" or set TYPOVIGIL_AGENT_HUB_URL and TYPOVIGIL_AGENT_TOKEN.';
         }
 
-        [$hubUrl, $token] = $config;
+        [$hubUrl, $token] = $connection;
+
+        // Refuse to send a bearer token over plain http — it would travel readable.
+        if (!self::isSecureHubUrl($hubUrl)) {
+            $this->logger->error('TypoVigil agent: hubUrl must use https', ['hubUrl' => $hubUrl]);
+
+            return 'The hub URL must start with https://.';
+        }
 
         // A failing collector must not take a scheduler run or a deploy down with it.
         try {
@@ -51,13 +70,13 @@ final readonly class ReportSender
         } catch (\Throwable $e) {
             $this->logger->error('TypoVigil agent: could not build the report', ['exception' => $e->getMessage()]);
 
-            return false;
+            return 'The report could not be built: ' . $e->getMessage();
         }
 
         $hash = hash('sha256', $body);
 
         if ($onlyOnChange && $this->registry->get(self::REGISTRY_NAMESPACE, self::REGISTRY_KEY) === $hash) {
-            return true;
+            return null;
         }
 
         try {
@@ -66,6 +85,8 @@ final readonly class ReportSender
                 'POST',
                 [
                     'timeout' => $timeout,
+                    // Answers of 400 and above are handled below, with a message per status.
+                    'http_errors' => false,
                     // The bearer token must never follow a redirect somewhere else.
                     'allow_redirects' => false,
                     'headers' => [
@@ -78,50 +99,30 @@ final readonly class ReportSender
         } catch (\Throwable $e) {
             $this->logger->error('TypoVigil agent: report failed', ['exception' => $e->getMessage()]);
 
-            return false;
+            return 'The hub could not be reached: ' . $e->getMessage();
         }
 
         $status = $response->getStatusCode();
-        if ($status < 200 || $status >= 300) {
+        // 204 is what the hub answers. Any other 2xx is some other page that happens to exist there.
+        if ($status !== 204) {
             $this->logger->error('TypoVigil agent: hub rejected the report', ['status' => $status]);
 
-            return false;
+            return match (true) {
+                $status === 401 => 'The hub does not know this token (401). Issue a new one in the hub and try again.',
+                $status === 429 => 'The hub refuses further attempts for now (429). Wait a minute and try again.',
+                $status >= 300 && $status < 400 => sprintf(
+                    'The hub URL redirects to %s (%d). Use the final address.',
+                    $response->getHeaderLine('Location'),
+                    $status
+                ),
+                default => sprintf('There is no TypoVigil hub at this URL, or it is broken (status %d).', $status),
+            };
         }
 
         // Only remember the hash after the hub confirmed, so a failed send is retried.
         $this->registry->set(self::REGISTRY_NAMESPACE, self::REGISTRY_KEY, $hash);
 
-        return true;
-    }
-
-    /**
-     * @return array{0: string, 1: string}|null
-     */
-    private function configuration(): ?array
-    {
-        // ENV only: config/system/settings.php (where the extension
-        // configuration used to live) is rebuilt fresh from the image on
-        // every container deploy — a value entered there would be gone after
-        // the next one. There used to be a backend module and a one-click
-        // setup link for exactly that file; both were removed once every
-        // monitored instance turned out to run in a container, which made
-        // them a UI that quietly stopped doing anything after the first
-        // deploy.
-        $hubUrl = trim((string)getenv('TYPOVIGIL_AGENT_HUB_URL'));
-        $token = trim((string)getenv('TYPOVIGIL_AGENT_TOKEN'));
-
-        if ($hubUrl === '' || $token === '') {
-            return null;
-        }
-
-        // Refuse to send a bearer token over plain http — it would travel readable.
-        if (!self::isSecureHubUrl($hubUrl)) {
-            $this->logger->error('TypoVigil agent: hubUrl must use https', ['hubUrl' => $hubUrl]);
-
-            return null;
-        }
-
-        return [$hubUrl, $token];
+        return null;
     }
 
     public static function isSecureHubUrl(string $hubUrl): bool

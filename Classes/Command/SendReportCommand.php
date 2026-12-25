@@ -6,15 +6,13 @@ namespace Maidemde\TypovigilAgent\Command;
 
 use Maidemde\TypovigilAgent\Service\ReportSender;
 use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 
 /**
- * Reports on demand — meant for a deploy's entrypoint, right after
- * `extension:setup`, so a composer version bump reaches the hub the moment
- * it goes live instead of waiting for the next daily run. The version-bump
- * case has no event of its own: PackageChangeListener only fires on
- * install/uninstall, not on an already-active package moving versions.
+ * Reports on demand, whether or not anything changed. A deploy does not need
+ * it: extension:setup reports changed versions by itself, see PackageChangeListener.
  */
 final class SendReportCommand extends Command
 {
@@ -25,9 +23,9 @@ final class SendReportCommand extends Command
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $sent = $this->reportSender->send();
-        $output->writeln($sent ? '<info>Report sent.</info>' : '<comment>Report not sent — see the log.</comment>');
+        $failure = $this->reportSender->attempt();
+        $output->writeln($failure === null ? '<info>Report sent.</info>' : '<comment>Report not sent: ' . OutputFormatter::escape($failure) . '</comment>');
 
-        return $sent ? Command::SUCCESS : Command::FAILURE;
+        return $failure === null ? Command::SUCCESS : Command::FAILURE;
     }
 }
