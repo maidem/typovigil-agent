@@ -29,6 +29,9 @@ require_once $autoload;
 $classes = [
     \Maidemde\TypovigilAgent\Service\PackageCollector::class,
     \Maidemde\TypovigilAgent\Service\ReportSender::class,
+    \Maidemde\TypovigilAgent\Service\HubConnection::class,
+    \Maidemde\TypovigilAgent\Service\ReportSchedule::class,
+    \Maidemde\TypovigilAgent\Command\ConnectCommand::class,
     \Maidemde\TypovigilAgent\Task\SendReportTask::class,
     \Maidemde\TypovigilAgent\Command\SendReportCommand::class,
     \Maidemde\TypovigilAgent\EventListener\PackageChangeListener::class,

@@ -23,60 +23,55 @@ Die Versionsnummern stammen aus `Composer\InstalledVersions`, sofern verfügbar,
 
 ## Installation
 
-`composer require maidemde/typovigil-agent`
+Im Hub ein Projekt anlegen. Das TypoVigil-Modul zeigt danach den fertigen Befehl samt Token zum Kopieren:
 
-## Konfiguration
+```bash
+composer config repositories.typovigil-agent vcs https://github.com/maidem/typovigil-agent
+composer require maidemde/typovigil-agent
+vendor/bin/typo3 extension:setup
+vendor/bin/typo3 typovigil-agent:connect https://zentrale.example.org <token>
+```
 
-Im Hub einen Datensatz *Überwachtes Projekt* anlegen. Der Zugriffstoken wird beim Speichern **einmalig** angezeigt — dann kopieren, der Hub speichert nur seinen Hash.
+`typovigil-agent:connect` sendet den ersten Bericht, speichert die Verbindung, sobald der Hub ihn angenommen hat, und legt die tägliche Planer-Aufgabe an. Ohne Token im Aufruf fragt der Befehl danach, dann landet er nicht in der Shell-Historie.
 
-Ausschließlich über die Umgebung, als zwei Variablen auf der überwachten Installation:
+Der Planer braucht einen Cronjob auf dem Server, sonst wird die Aufgabe nie ausgeführt. Fehlt er, gibt der Befehl die passende Crontab-Zeile aus.
+
+### Container-Deploys
+
+Statt `connect` zwei Umgebungsvariablen setzen:
 
 ```
 TYPOVIGIL_AGENT_HUB_URL=https://zentrale.example.org
-TYPOVIGIL_AGENT_TOKEN=<der kopierte Token>
+TYPOVIGIL_AGENT_TOKEN=<token>
 ```
 
-Kein Backend-Modul, kein Eintrag in der Extension-Konfiguration: Jedes hier
-überwachte Projekt läuft als Docker-Container, dessen `config/system` bei
-jedem Deploy frisch aus dem Image gebaut wird — ein dort eingetragener Wert
-wäre nach dem nächsten Deploy kommentarlos wieder weg. Ein solches Modul gab
-es früher; es wurde entfernt, weil es eine funktionierende Eingabe zeigte, die
-beim nächsten Deploy trotzdem verschwand.
+Den Rest erledigt `extension:setup` beim nächsten Deploy: Es legt die Planer-Aufgabe an und sendet den ersten Bericht. Auch hier muss im Container ein Cronjob `scheduler:run` aufrufen.
 
-Zum Schluss unter **System → Planer** die Aufgabe *TypoVigil: send report* anlegen und täglich ausführen lassen. Ab TYPO3 14 ist sie ein nativer Aufgabentyp (TCA), unter 13.4 wird sie über `SC_OPTIONS` registriert.
+### Wo die Verbindung liegt
 
-Der Planer selbst braucht einen laufenden Cronjob auf dem Server, sonst wird die Aufgabe nie ausgeführt. Ob einer läuft, zeigt im Planer-Modul der Button *Setup check*. In Container-Umgebungen ist er oft nicht vorhanden und muss eingerichtet werden:
-
-```
-* * * * * cd /var/www/html && php vendor/bin/typo3 scheduler:run
-```
+Umgebungsvariablen haben Vorrang. Die mit `connect` gespeicherte Verbindung liegt verschlüsselt in der Datenbank, nicht in `config/system`, weil dieses Verzeichnis bei Container-Deploys jedes Mal neu aus dem Image entsteht. Sie gilt nur in dem Application Context, in dem sie angelegt wurde: Eine Produktivdatenbank auf dem Entwicklungsrechner meldet also nichts an den Hub.
 
 Die Hub-URL muss `https` verwenden (`http://localhost` und `http://127.0.0.1` sind erlaubt, etwa für einen Hub in derselben Installation). Über einfaches http verweigert der Agent den Versand, da der Bearer-Token sonst lesbar übertragen würde.
 
 ## Zeitpunkt der Übertragung
 
 - einmal täglich über die Planer-Aufgabe
-- unmittelbar nach dem Aktivieren oder Deaktivieren einer Extension, damit der Hub nach einem Update nicht bis zu einen Tag lang einen veralteten Stand zeigt
-- direkt nach einem Deploy, wenn der Docker-Entrypoint `typovigil-agent:report` aufruft — siehe unten. Nötig, weil ein reiner Versions-Bump eines bereits installierten Composer-Pakets (genau das, was ein von TypoVigil beauftragtes Update ist) weder aktiviert noch deaktiviert und daher keinen der beiden anderen Auslöser trifft
+- bei jedem `extension:setup`, also auch nach jedem Deploy, sofern sich Versionen oder Extensions geändert haben
+- unmittelbar nach dem Aktivieren oder Deaktivieren einer Extension im Backend
 
-Der änderungsgesteuerte Versand (Aktivierung/Deaktivierung) entfällt, wenn sich tatsächlich nichts geändert hat. Die Markierung „bereits gesendet“ wird erst geschrieben, nachdem der Hub den Empfang bestätigt hat — ein fehlgeschlagener Versand wird also erneut versucht statt stillschweigend vergessen. `typovigil-agent:report` und die Planer-Aufgabe melden dagegen unbedingt, auch ohne Änderung — nur so zeigt der Hub verlässlich, ob eine Installation überhaupt noch erreichbar ist.
+Der änderungsgesteuerte Versand entfällt, wenn sich tatsächlich nichts geändert hat. Die Markierung „bereits gesendet“ wird erst geschrieben, nachdem der Hub den Empfang bestätigt hat — ein fehlgeschlagener Versand wird also erneut versucht statt stillschweigend vergessen. `typovigil-agent:report` und die Planer-Aufgabe melden dagegen unbedingt, auch ohne Änderung — nur so zeigt der Hub verlässlich, ob eine Installation überhaupt noch erreichbar ist.
 
-### Sofort nach dem Deploy melden
-
-Im Docker-Entrypoint der überwachten Seite, direkt nach `extension:setup`:
-
-```bash
-php vendor/bin/typo3 typovigil-agent:report || true
-```
-
-`|| true` ist Pflicht: ein Backend, das gerade erst hochfährt oder noch keine Netzwerkverbindung hat, darf den Deploy nicht zum Scheitern bringen.
+Ein Aufruf von `typovigil-agent:report` im Docker-Entrypoint ist seit v2.2 nicht mehr nötig, schadet aber auch nicht. Wird eine gelöschte Planer-Aufgabe vermisst: `extension:setup` legt sie nicht wieder an, `connect` schon.
 
 ## Technische Details
 
 - **PackageCollector** — sammelt Core-Version und aktive Extensions, bevorzugt die von Composer aufgelösten Versionen aus `Composer\InstalledVersions`
 - **ReportSender** — sendet den Bericht per POST an `<hubUrl>/typovigil/report`, authentifiziert per Bearer-Token, ohne Redirects zu folgen; ein Fehler beim Zusammenstellen des Berichts bricht die Planer-Aufgabe nicht ab; merkt sich einen Hash des letzten Berichts in der `Registry`, um unveränderte Berichte zu überspringen
+- **HubConnection** — liefert Hub-URL und Token aus Umgebung oder Datenbank
+- **ReportSchedule** — legt die Planer-Aufgabe an
+- **ConnectCommand** — `typovigil-agent:connect`
 - **SendReportTask** — die Planer-Aufgabe für den täglichen Versand
-- **SendReportCommand** — `typovigil-agent:report`, für den Aufruf aus dem Deploy-Entrypoint
+- **SendReportCommand** — `typovigil-agent:report`, für den Versand von Hand
 - **PackageChangeListener** — stößt den Versand an, sobald sich der Extension-Bestand ändert
 
 ## Fehlersuche
@@ -85,9 +80,9 @@ php vendor/bin/typo3 typovigil-agent:report || true
 
 | Meldung | Ursache |
 | --- | --- |
-| `hubUrl or token not configured` | `TYPOVIGIL_AGENT_HUB_URL`/`TYPOVIGIL_AGENT_TOKEN` fehlen in der Umgebung |
+| `hubUrl or token not configured` | Noch nicht verbunden, oder in einem anderen Application Context als hier: `typovigil-agent:connect` ausführen oder die Umgebungsvariablen setzen |
 | `hubUrl must use https` | Einfaches http wird abgelehnt, https verwenden |
-| `401 Unauthorized` | Der Token passt nicht zum Projekt im Hub |
+| `hub rejected the report`, Status 401 | Der Token passt nicht zum Projekt im Hub |
 | `report failed` | Hub nicht erreichbar — URL und Netzwerk prüfen |
 
 ## Lizenz

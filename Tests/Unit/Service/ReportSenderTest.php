@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Maidemde\TypovigilAgent\Tests\Unit\Service;
 
+use Maidemde\TypovigilAgent\Service\HubConnection;
 use Maidemde\TypovigilAgent\Service\PackageCollector;
 use Maidemde\TypovigilAgent\Service\ReportSender;
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
@@ -106,7 +107,7 @@ final class ReportSenderTest extends UnitTestCase
         $requestFactory->expects(self::never())->method('request');
         $logger->expects(self::once())->method('warning');
 
-        $sender = new ReportSender($collector, $requestFactory, $registry, $logger);
+        $sender = new ReportSender($collector, $requestFactory, $registry, $logger, new HubConnection($registry));
 
         self::assertFalse($sender->send());
     }
@@ -119,7 +120,7 @@ final class ReportSenderTest extends UnitTestCase
         $requestFactory->expects(self::never())->method('request');
         $logger->expects(self::once())->method('error')->with(self::stringContains('must use https'));
 
-        $sender = new ReportSender($collector, $requestFactory, $registry, $logger);
+        $sender = new ReportSender($collector, $requestFactory, $registry, $logger, new HubConnection($registry));
 
         self::assertFalse($sender->send());
     }
@@ -134,7 +135,7 @@ final class ReportSenderTest extends UnitTestCase
 
         $requestFactory->expects(self::never())->method('request');
 
-        $sender = new ReportSender($collector, $requestFactory, $registry, $logger);
+        $sender = new ReportSender($collector, $requestFactory, $registry, $logger, new HubConnection($registry));
 
         self::assertTrue($sender->send(onlyOnChange: true));
     }
@@ -145,7 +146,7 @@ final class ReportSenderTest extends UnitTestCase
         $this->setEnv('https://hub.example.com/', 'secret-token');
 
         $response = $this->createStub(ResponseInterface::class);
-        $response->method('getStatusCode')->willReturn(200);
+        $response->method('getStatusCode')->willReturn(204);
 
         $requestFactory->expects(self::once())
             ->method('request')
@@ -163,7 +164,7 @@ final class ReportSenderTest extends UnitTestCase
 
         $registry->expects(self::once())->method('set')->with('typovigil_agent', 'lastReportHash', self::isString());
 
-        $sender = new ReportSender($collector, $requestFactory, $registry, $logger);
+        $sender = new ReportSender($collector, $requestFactory, $registry, $logger, new HubConnection($registry));
 
         self::assertTrue($sender->send());
     }
@@ -180,9 +181,23 @@ final class ReportSenderTest extends UnitTestCase
         $registry->expects(self::never())->method('set');
         $logger->expects(self::once())->method('error')->with(self::stringContains('rejected'), self::anything());
 
-        $sender = new ReportSender($collector, $requestFactory, $registry, $logger);
+        $sender = new ReportSender($collector, $requestFactory, $registry, $logger, new HubConnection($registry));
 
         self::assertFalse($sender->send());
+    }
+
+    public function testAnotherPageAnsweringWith200IsNotAHub(): void
+    {
+        [$collector, $requestFactory, $registry, $logger] = $this->collaborators();
+
+        $response = $this->createStub(ResponseInterface::class);
+        $response->method('getStatusCode')->willReturn(200);
+        $requestFactory->method('request')->willReturn($response);
+        $registry->expects(self::never())->method('set');
+
+        $sender = new ReportSender($collector, $requestFactory, $registry, $logger, new HubConnection($registry));
+
+        self::assertStringContainsString('no TypoVigil hub', (string)$sender->attempt(connection: ['https://example.com', 'secret']));
     }
 
     public function testSendReturnsFalseWhenRequestThrows(): void
@@ -195,7 +210,7 @@ final class ReportSenderTest extends UnitTestCase
         $registry->expects(self::never())->method('set');
         $logger->expects(self::once())->method('error')->with(self::stringContains('failed'), self::anything());
 
-        $sender = new ReportSender($collector, $requestFactory, $registry, $logger);
+        $sender = new ReportSender($collector, $requestFactory, $registry, $logger, new HubConnection($registry));
 
         self::assertFalse($sender->send());
     }
@@ -222,7 +237,7 @@ final class ReportSenderTest extends UnitTestCase
             )
             ->willReturn($response);
 
-        $sender = new ReportSender($collector, $requestFactory, $registry, $logger);
+        $sender = new ReportSender($collector, $requestFactory, $registry, $logger, new HubConnection($registry));
 
         self::assertTrue($sender->send(timeout: ReportSender::LISTENER_TIMEOUT));
     }
@@ -244,7 +259,8 @@ final class ReportSenderTest extends UnitTestCase
             new PackageCollector($packageManager, $typo3Version),
             $requestFactory,
             $this->createMock(Registry::class),
-            $logger
+            $logger,
+            new HubConnection($this->createMock(Registry::class))
         );
 
         self::assertFalse($sender->send());

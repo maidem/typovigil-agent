@@ -20,3 +20,9 @@ services:
       - name: 'console.command'
         command: 'typovigil-agent:report'
         description: 'Send the package report to the hub now, instead of waiting for the daily scheduler run'
+
+  Maidemde\TypovigilAgent\Command\ConnectCommand:
+    tags:
+      - name: 'console.command'
+        command: 'typovigil-agent:connect'
+        description: 'Connect this installation to a TypoVigil hub and set up the daily report'
