@@ -1,6 +1,6 @@
 # maidemde/typovigil-agent
 
-TYPO3-Extension, die Core-Version und installierte Extensions an einen TypoVigil-Hub meldet. Der Hub gleicht sie dort gegen die offiziellen TYPO3-Sicherheitsmeldungen und Packagist ab, sodass sich der Update- und Sicherheitsstand mehrerer Installationen zentral verfolgen lässt.
+Kleine TYPO3-Extension für jede Website, die von Vigil (TypoVigil) überwacht wird. Sie meldet Core-Version und installierte Extensions an die Zentrale, den TypoVigil-Hub. Der Hub gleicht sie dort gegen die offiziellen TYPO3-Sicherheitsmeldungen und Packagist ab, sodass sich der Update- und Sicherheitsstand mehrerer Installationen zentral verfolgen lässt.
 
 ## Überblick
 
